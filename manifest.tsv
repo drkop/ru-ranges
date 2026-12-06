@@ -1,0 +1,2 @@
+version	parent	ranges	domains	sha256
+20261205	-	11532	2163	2c3f70a092d51c2e1cbf75e250df11c1c250921f623b080073246037aa89f300	/ip firewall address-list add list=RU address=2.56.24.0/23 comment=RIPE-RU	/ip firewall address-list add list=RU address=159.138.216.0/21 comment=GEOFEED-HUAWEI-CLOUD	/ip dns static add name=1917live.red type=FWD forward-to=Yandex address-list=to_isp match-subdomain=yes comment=ru-only-CATEGORY-MEDIA-RU
