@@ -50,8 +50,9 @@ jobs:
           test -f "${legacy}/ru_domains.rsc" || mv "${legacy}/domains.rsc" "${legacy}/ru_domains.rsc"
           test -f "${legacy}/ru-only-site.dat" || mv "${legacy}/site.dat" "${legacy}/ru-only-site.dat"
           test -f "${legacy}/ru_ranges_timeout.rsc" || mv "${legacy}/ranges-timeout.rsc" "${legacy}/ru_ranges_timeout.rsc"
-          test -f "${legacy}/manifest.tsv" || gh release download latest --repo "${GITHUB_REPOSITORY}" --pattern manifest.tsv --dir "${legacy}"
-          cp "${legacy}/manifest.tsv" releases/manifest.tsv
+          if [[ ! -f releases/manifest.tsv ]]; then
+            gh release download latest --repo "${GITHUB_REPOSITORY}" --pattern manifest.tsv --dir releases
+          fi
           printf '%s\n' "${previous}" > releases/latest
           if [[ ! -s "releases/${previous}/ru_ranges.rsc" || ! -s "releases/${previous}/manifest.tsv" ]]; then
             echo "Downloaded previous release is incomplete" >&2
@@ -90,8 +91,9 @@ jobs:
           fi
           test "${after}" = "${version}"
           if [[ -n "${before}" ]]; then
-            parent="$(awk -F '\t' -v version="${version}" '$1==version {print $2}' releases/manifest.tsv)"
+            parent="$(awk -F '\t' -v version="${version}" 'NR>1 && $1==version {print $2}' releases/manifest.tsv)"
             test "${parent}" = "${before}"
+            test -s "releases/${version}/delta.rsc"
           fi
           echo "created=true" >> "$GITHUB_OUTPUT"
           echo "version=${version}" >> "$GITHUB_OUTPUT"
