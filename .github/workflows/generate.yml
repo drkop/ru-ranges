@@ -126,9 +126,9 @@ jobs:
           git -C "${raw}" add .
           git -C "${raw}" commit -qm "Publish RU release ${version}"
           sha="$(git -C "${raw}" rev-parse HEAD)"
-          auth=( -c "http.extraheader=AUTHORIZATION: bearer ${GH_TOKEN}" )
-          git -C "${raw}" "${auth[@]}" push --force \
-            "https://github.com/${GITHUB_REPOSITORY}.git" \
+          git -C "${raw}" config http.https://github.com/.extraheader "AUTHORIZATION: bearer ${GH_TOKEN}"
+          git -C "${raw}" remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git -C "${raw}" push --force origin \
             "${sha}:refs/heads/latest" "${sha}:refs/tags/${version}"
           if [[ "${{ steps.release.outputs.created }}" == "true" ]]; then
             files=("releases/${version}/ru_ranges.rsc" "releases/${version}/ru_domains.rsc" "releases/${version}/ru-only-site.dat" "releases/${version}/ru_ranges_timeout.rsc" "releases/manifest.tsv")
