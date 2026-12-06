@@ -3,4 +3,10 @@
 *.json
 *.bak
 *.rsc
+*.dat
+*.txt
+!settings.txt
+/releases/
+__pycache__/
+*.py[cod]
 .idea/

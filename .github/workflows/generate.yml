@@ -18,19 +18,105 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Generate .rsc files
-        run: python generate.py
+      - name: Generate files
+        run: python generate.py all
 
-      - name: Create release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: latest
-          name: Latest RU ranges
-          body: |
-            Автоматически сгенерированные address-list российских IPv4-префиксов.
-            - `ru_ranges.rsc` — стандартный (записи хранятся постоянно)
-            - `ru_ranges_timeout.rsc` — с timeout=2592000 (30 дней, RAM-only)
-          make_latest: true
-          files: |
-            ru_ranges.rsc
-            ru_ranges_timeout.rsc
+      - name: Download previous release
+        run: |
+          set -eu
+          rm -rf releases
+          mkdir -p releases
+          if ! gh release view latest --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            echo "No previous release"
+            exit 0
+          fi
+          previous="$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq .tag_name)"
+          if [[ "${previous}" == "latest" ]]; then
+            echo "Existing movable latest is not a dated baseline"
+            exit 0
+          fi
+          if [[ ! "${previous}" =~ ^[0-9]{8}$ ]]; then
+            echo "latest does not point to a dated release" >&2
+            exit 1
+          fi
+          mkdir -p "releases/${previous}"
+          for name in ru_ranges.rsc ru_domains.rsc ru-only-site.dat ru_ranges_timeout.rsc delta.rsc manifest.tsv; do
+            gh release download "${previous}" --repo "${GITHUB_REPOSITORY}" --pattern "${name}" --dir "releases/${previous}" --skip-existing
+          done
+          if [[ ! -s "releases/${previous}/ru_ranges.rsc" || ! -s "releases/${previous}/manifest.tsv" ]]; then
+            echo "Downloaded previous release is incomplete" >&2
+            exit 1
+          fi
+          printf '%s\n' "${previous}" > releases/latest
+          find releases -type f -printf '%s %p\n'
+
+      - name: Build versioned release
+        id: release
+        run: |
+          set -eu
+          before="$(cat releases/latest 2>/dev/null || true)"
+          version="$(date -u +%Y%m%d)"
+          python generate.py release "${version}"
+          after="$(cat releases/latest 2>/dev/null || true)"
+          if [[ "${after}" == "${before}" || ! -d "releases/${version}" ]]; then
+            echo "created=false" >> "$GITHUB_OUTPUT"
+            echo "No changes"
+            exit 0
+          fi
+          python generate.py verify
+          test -s "releases/${version}/ru_ranges.rsc"
+          test -s "releases/${version}/ru_domains.rsc"
+          test -s "releases/${version}/ru-only-site.dat"
+          test -s "releases/${version}/ru_ranges_timeout.rsc"
+          if [[ -n "${before}" ]]; then
+            test -s "releases/${version}/delta.rsc"
+          fi
+          test "${after}" = "${version}"
+          echo "created=true" >> "$GITHUB_OUTPUT"
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+
+      - name: Publish dated release
+        if: steps.release.outputs.created == 'true'
+        run: |
+          set -eu
+          version="${{ steps.release.outputs.version }}"
+          files=("releases/${version}/ru_ranges.rsc" "releases/${version}/ru_domains.rsc" "releases/${version}/ru-only-site.dat" "releases/${version}/ru_ranges_timeout.rsc" "releases/manifest.tsv")
+          if [[ -s "releases/${version}/delta.rsc" ]]; then
+            files+=("releases/${version}/delta.rsc")
+          fi
+          gh release create "${version}" --repo "${GITHUB_REPOSITORY}" --title "${version}" --notes "Full snapshot ${version}" "${files[@]}"
+          pointed="$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq .tag_name)"
+          test "${pointed}" = "${version}"
+
+      - name: Publish raw downloads
+        if: steps.release.outputs.created == 'true'
+        run: |
+          set -eu
+          version="${{ steps.release.outputs.version }}"
+          snapshot="${RUNNER_TEMP}/ru-downloads"
+          rm -rf "${snapshot}" downloads-work
+          mkdir -p "${snapshot}/latest" "${snapshot}/${version}" downloads-work
+          cp "releases/${version}/ru_ranges.rsc" "releases/${version}/ru_domains.rsc" \
+             "releases/${version}/ru-only-site.dat" "releases/${version}/ru_ranges_timeout.rsc" \
+             "${snapshot}/latest/"
+          cp releases/manifest.tsv "${snapshot}/latest/manifest.tsv"
+          printf '%s\n' "${version}" > "${snapshot}/latest/release.txt"
+          cp -a "releases/${version}/." "${snapshot}/${version}/"
+          cp releases/manifest.tsv "${snapshot}/${version}/manifest.tsv"
+          if git fetch origin downloads && git rev-parse --verify --quiet origin/downloads >/dev/null; then
+            git --work-tree=downloads-work checkout origin/downloads -- .
+            cp -a downloads-work/. "${snapshot}/" || true
+          fi
+          rm -rf "${snapshot}/.git"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch --orphan publish-downloads
+          cp -a "${snapshot}/." .
+          git add latest manifest.tsv release.txt ru_ranges.rsc ru_domains.rsc ru-only-site.dat ru_ranges_timeout.rsc [0-9]*
+          test -s "latest/ru_ranges.rsc"
+          test -s "${version}/ru_ranges.rsc"
+          if [[ -f "${version}/delta.rsc" ]]; then
+            test -s "${version}/delta.rsc"
+          fi
+          git commit -m "Publish RU release ${version}"
+          git push origin HEAD:downloads

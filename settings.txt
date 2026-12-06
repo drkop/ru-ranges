@@ -1,0 +1,130 @@
+# Настраиваемые блоки:
+# ripe URL       — источник IPv4-префиксов RIPE для ru_ranges.rsc.
+# geosite ИМЯ URL — источник geosite.dat. Все перечисленные источники
+#                 читаются по одному списку категорий ниже.
+# КАТЕГОРИЯ      — одна категория на строке. Она попадает в ru-only-site.dat,
+#                 а её имя становится комментарием DNS в ru_domains.rsc.
+# domain ДОМЕН   — пользовательский корневой домен. Он попадает в зону ru-only
+#                 и получает FWD с match-subdomain=yes.
+# full ДОМЕН     — точное имя без поддоменов. Оно тоже попадает в ru-only,
+#                 но получает FWD с match-subdomain=no.
+# suffix ЗОНА    — составная публичная зона. Домен сокращается до неё и одной
+#                 метки слева, чтобы match-subdomain покрыл поддомены.
+# keep-full МЕТКА — не сокращать домены, содержащие эту инфраструктурную метку.
+# geofeed ИМЯ URL — официальный CSV RFC 8805. Берутся только публичные IPv4
+#                 со страной RU, которых нет в ответе RIPE.
+# prefix ПРЕФИКС КОММЕНТАРИЙ — ручное исключение, если официального списка нет.
+
+ripe https://stat.ripe.net/data/country-resource-list/data.json?resource=RU&v4_format=prefix
+geofeed huawei-cloud https://res-static.hc-cdn.cn/cloudbu-site/china/zh-cn/IP-location/google-geo-feed.csv
+geosite loyalsoldier https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geosite.dat
+geosite runetfreedom https://github.com/runetfreedom/russia-v2ray-rules-dat/releases/latest/download/geosite.dat
+domain meshok.net
+full google.com
+full www.google.com
+
+
+# Категории для ru-only-site.dat и ru_domains.rsc.
+# Один код на строку. Один и тот же список читается в Loyalsoldier и RunetFreedom.
+# Комментарий DNS равен этому коду.
+
+2GIS
+AUTORU
+BEGET
+CATEGORY-AI-RU
+CATEGORY-BANK-RU
+CATEGORY-ECOMMERCE-RU
+CATEGORY-EDUCATION-RU
+CATEGORY-ENTERTAINMENT-RU
+CATEGORY-FORUMS-RU
+CATEGORY-GOV-RU
+CATEGORY-MEDIA-RU
+CATEGORY-MEDICINE-RU
+CATEGORY-RETAIL-RU
+CATEGORY-RU
+CATEGORY-TECH-MEDIA-RU
+CATEGORY-TRAVEL-RU
+CDEK
+CDN77
+COMSSONE
+DRWEB
+ENVYBOX
+GENOTEK-RU
+GISMETEO
+GROUP-IB
+HEADHUNTER
+IDECO-RU
+KASPERSKY
+KONTUR
+MAILRU
+MAILRU-GROUP
+MEGAFON
+MINDBOX
+MTS-RU
+MYOFFICE-RU
+NETCRAZE
+NIC-RU
+OTPBANK
+OVERCLOCKERS-RU
+OZON
+POSITIVE-TECHNOLOGIES
+RAIFFEISENBANK
+REGRU
+ROSSIYASEGODNYA
+ROSTELECOM
+RUTUBE
+SBERBANK
+SELECTEL
+SERVICEPIPE
+T2-RU
+TBANK-RU
+TILDA
+TIMEWEB
+UCOZ
+VK
+WHOOSH
+WILDBERRIES
+YANDEX
+
+# Составные публичные зоны. Домен сокращается до зоны и одной метки слева.
+# Для инфраструктурных зон ниже сохраняется исходное полное имя.
+
+suffix co.uk
+suffix org.uk
+suffix ac.uk
+suffix gov.uk
+suffix com.au
+suffix net.au
+suffix org.au
+suffix com.br
+suffix com.tr
+suffix com.ua
+suffix co.il
+suffix co.jp
+suffix com.cn
+suffix com.tw
+suffix com.hk
+suffix com.sg
+suffix co.za
+suffix com.mx
+suffix com.ar
+suffix co.kr
+suffix eu-central-1.amazonaws.com
+suffix eu-west-1.amazonaws.com
+suffix us-east-1.amazonaws.com
+suffix s3.amazonaws.com
+suffix akamaized.net
+suffix cloudfront.net
+suffix appspot.com
+suffix azurewebsites.net
+suffix github.io
+suffix gitlab.io
+suffix herokuapp.com
+keep-full amazonaws
+keep-full akamaized
+keep-full cloudfront
+keep-full appspot
+keep-full azurewebsites
+keep-full github
+keep-full gitlab
+keep-full herokuapp

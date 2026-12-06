@@ -1,135 +1,64 @@
 # ru-ranges
 
-Address-list российских IP-префиксов для MikroTik RouterOS. Обновляется ежедневно из данных RIPE NCC.
-## Скачать
+Генератор списков для MikroTik. Единственный исполняемый файл — `generate.py`. Категории и правила сокращения доменов находятся в `settings.txt`.
 
-Актуальный файл всегда доступен на странице [Releases](https://github.com/amneziawg-mikrotik/ru-ranges/releases/tag/latest):
+## Запуск
 
+Нужен Python 3 без дополнительных библиотек.
+
+```bash
+python generate.py ripe
+python generate.py site
+python generate.py all
+python generate.py release
+python generate.py verify
 ```
-https://github.com/amneziawg-mikrotik/ru-ranges/releases/download/latest/ru_ranges.rsc
-```
 
-## Как это работает
+- `ripe` запрашивает RIPE и создаёт `ru_ranges.rsc` и `ru_ranges_timeout.rsc`.
+- `site` читает оба geosite, собирает `ru-only-site.dat` и создаёт из него `ru_domains.rsc`.
+- `all` выполняет оба режима. GitHub Actions запускает именно его ежедневно.
+- `release` сохраняет локальный выпуск в `releases/<YYYYMMDD>/`. Без даты берётся текущая дата UTC.
+- `verify` проверяет манифест, якоря и каждую дельту.
 
-- GitHub Actions запускается ежедневно в 01:00 UTC (04:00 MSK)
-- Скрипт запрашивает все IPv4-префиксы РФ через [RIPE NCC API](https://stat.ripe.net/)
-- Генерируется [`ru_ranges.rsc`](https://github.com/amneziawg-mikrotik/ru-ranges/releases/tag/latest) (~11 000 префиксов) — каждая строка это `/ip firewall address-list add` в list `RU`
-- Файл публикуется как GitHub Release
+Файлы результатов скрыты `.gitignore`: их нужно проверять через `find` или прямой путь.
 
-## Настройка MikroTik
+## Результат
 
-### 1. Создать скрипт обновления
+`ru_ranges.rsc` содержит список `RU` с комментарием `RIPE-RU`. Постоянные сети из geofeed и ручных исключений получают собственные комментарии. Вариант `ru_ranges_timeout.rsc` хранит те же записи 30 дней.
+
+`ru-only-site.dat` сохраняет исходные категории и дополнительно содержит собранную зону `ru-only`. Внутри `.dat` одна категория не может ссылаться на другую, поэтому `ru-only` является полной копией всех выбранных доменов. DNS не использует эту копию повторно и сохраняет исходную категорию в комментарии. Корневой домен сокращается до регистрационного уровня. Точное имя сохраняется отдельно. Зоны без точки пропускаются.
+
+`ru_domains.rsc` создаётся из собственного `.dat`:
 
 ```routeros
-/system script add name=update_ru_list policy=read,write,test,ftp source={
-    :local url "https://github.com/amneziawg-mikrotik/ru-ranges/releases/download/latest/ru_ranges.rsc"
-    :local fileName "ru_ranges.rsc"
-
-    # --- Fetch ---
-    :do {
-        /tool fetch url=$url dst-path=$fileName mode=https http-header-field="User-Agent: MikroTik" http-max-redirect-count=10
-    } on-error={
-        :log error "RU list: fetch failed"
-        :error "fetch failed"
-    }
-    :delay 2s
-
-    # --- File size check (expect ~750KB for ~11K prefixes) ---
-    :local fileSize [/file get [find name=$fileName] size]
-    :if ($fileSize < 400000 || $fileSize > 2000000) do={
-        :log error ("RU list: BLOCKED - bad file size " . $fileSize . " bytes")
-        /file remove $fileName
-        :error "bad file size"
-    }
-
-    # --- Snapshot before import (for rollback checks) ---
-    :local oldRuCount [/ip firewall address-list print count-only where list=RU and comment=RIPE-RU]
-    :local oldUserCount [/user print count-only]
-    :local oldFilterCount [/ip firewall filter print count-only]
-    :local oldNatCount [/ip firewall nat print count-only]
-    :local oldMangleCount [/ip firewall mangle print count-only]
-    :local oldScriptCount [/system script print count-only]
-    :local oldSchedulerCount [/system scheduler print count-only]
-
-    # --- Remove old entries and import ---
-    /ip firewall address-list remove [find where list=RU and comment=RIPE-RU]
-
-    :do {
-        /import file=$fileName
-    } on-error={
-        :log error "RU list: import failed"
-        /file remove $fileName
-        :error "import failed"
-    }
-
-    # --- Post-import safety checks ---
-    # If import injected anything beyond address-list entries, rollback
-    :local safe true
-
-    :local newRuCount [/ip firewall address-list print count-only where list=RU and comment=RIPE-RU]
-    :if ($newRuCount < 1000) do={
-        :log error ("RU list: BLOCKED - too few entries: " . $newRuCount)
-        :set safe false
-    }
-
-    :if ([/user print count-only] != $oldUserCount) do={
-        :log error "RU list: BLOCKED - user count changed after import!"
-        :set safe false
-    }
-    :if ([/ip firewall filter print count-only] != $oldFilterCount) do={
-        :log error "RU list: BLOCKED - firewall filter rules changed!"
-        :set safe false
-    }
-    :if ([/ip firewall nat print count-only] != $oldNatCount) do={
-        :log error "RU list: BLOCKED - NAT rules changed!"
-        :set safe false
-    }
-    :if ([/ip firewall mangle print count-only] != $oldMangleCount) do={
-        :log error "RU list: BLOCKED - mangle rules changed!"
-        :set safe false
-    }
-    :if ([/system script print count-only] != $oldScriptCount) do={
-        :log error "RU list: BLOCKED - scripts changed!"
-        :set safe false
-    }
-    :if ([/system scheduler print count-only] != $oldSchedulerCount) do={
-        :log error "RU list: BLOCKED - schedulers changed!"
-        :set safe false
-    }
-
-    /file remove $fileName
-
-    :if ($safe = false) do={
-        :log error "RU list: TAMPERING DETECTED - check log for details"
-        :error "tampering detected"
-    }
-
-    :log info ("RU list updated: " . $oldRuCount . " -> " . $newRuCount . " entries")
-}
+/ip dns static add name=example.ru type=FWD forward-to=Yandex address-list=to_isp match-subdomain=yes comment=ru-only-YANDEX
+/ip dns static add name=google.com type=FWD forward-to=Yandex address-list=to_isp match-subdomain=no comment=ru-only-CUSTOM
 ```
 
-### 2. Добавить scheduler
+`match-subdomain=yes` используется для корневых записей, `no` — для точных. Комментарий DNS начинается с `ru-only-`, после которого сохраняется исходная категория; пользовательские записи получают `ru-only-CUSTOM`. Для Xray достаточно одного правила `ext:ru-only-site.dat:ru-only`. Перед повторным импортом удаляются только комментарии с этим префиксом; записи `RIPE-RU` и geofeed не затрагиваются.
 
-```routeros
-/system scheduler add name=update_ru_list interval=1d start-time=04:05:00 on-event="/system script run update_ru_list" policy=read,write,test,ftp
-```
+## Настройки
 
-### 3. Запустить вручную (первый раз)
+Все изменяемые источники и правила находятся в начале `settings.txt`:
 
-```routeros
-/system script run update_ru_list
-```
+- `ripe URL` задаёт источник префиксов RIPE;
+- `geosite ИМЯ URL` добавляет источник категорий, все источники используют общий список;
+- отдельная строка задаёт категорию;
+- `domain ДОМЕН` добавляет пользовательский корневой домен в зону `ru-only`;
+- `full ДОМЕН` добавляет точное имя без поддоменов в ту же зону;
+- `suffix ЗОНА` задаёт составную публичную зону;
+- `keep-full МЕТКА` запрещает сокращать инфраструктурный домен до общей зоны;
+- `geofeed ИМЯ URL` читает официальный CSV RFC 8805 и добавляет только российские IPv4, которых нет в RIPE;
+- `prefix ПРЕФИКС КОММЕНТАРИЙ` остаётся для ручного исключения без официального списка.
 
-### 4. Проверить
+Для другой сборки достаточно изменить этот файл, код менять не нужно. GeoIP-файлы не используются.
 
-```routeros
-/ip firewall address-list print count-only where list=RU and comment=RIPE-RU
-```
+## Версии
 
-Должно вернуть ~11 000.
+`python generate.py release` работает только с локальным каталогом `releases/`. Он не обращается к GitHub и не определяет репозиторий. Если `releases/manifest.tsv` отсутствует, создаётся первый выпуск. Иначе дельта считается от последнего каталога в этой цепочке. Совпадение снимка не создаёт каталог и не меняет файл `releases/latest`.
 
-### 5. Посмотреть лог
+Выпуск содержит `ru_ranges.rsc`, `ru_domains.rsc`, `ru-only-site.dat` и `ru_ranges_timeout.rsc`. Первый не содержит `delta.rsc`. Следующий содержит один непустой `delta.rsc`: сначала изменения адресов, затем изменения DNS. `releases/latest` хранит дату последнего полного снимка. `manifest.tsv` хранит только выпуски с изменениями.
 
-```routeros
-/log print where message~"RU list"
-```
+GitHub Actions определяет репозиторий через переменную запуска `GITHUB_REPOSITORY`. В коде репозиторий не задан. Если предыдущего релиза нет, workflow не считает это ошибкой и публикует первый снимок без дельты. Если релиз есть, он скачивает его тег и файлы, затем вызывает локальный `release`.
+
+Без изменений workflow завершается до публикации. При изменении он создаёт датированный GitHub Release и заменяет ветку `downloads`. Каталог `latest/` получает полный снимок, `manifest.tsv` и `release.txt`. Каталог даты получает те же файлы и `delta.rsc`. Прежние корневые четыре файла сохраняются только потому, что workflow копирует текущую ветку перед заменой. Скрипт MikroTik в этом репозитории не хранится и workflow его не запускает.
