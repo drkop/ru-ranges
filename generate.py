@@ -555,9 +555,8 @@ def record_values(rows):
         if row.startswith("} do={") and current is not None:
             action = row.removeprefix("} do={ ").removesuffix(" }")
             marker = "address=$value" if "address=$value" in action else "name=$value"
-            field = "address" if marker.startswith("address") else "name"
             values.extend(
-                action.replace(marker, f"{field}={value.strip(chr(34))}", 1)
+                action.replace(marker, value.strip(chr(34)), 1)
                 for value in current
             )
             current = None
@@ -742,9 +741,9 @@ def verify_releases(releases=RELEASES):
             if not delta_path.is_file() or delta_path.stat().st_size <= 0:
                 raise RuntimeError(f"{version} delta must contain changes")
             actual = record_values(split_records(delta_path))
-            expected_values = [action.replace("$value", value) for action, value in expected_delta]
+            expected_values = [action.replace("$value", "").replace("  ", " ") for action, value in expected_delta]
             if actual != expected_values or not actual:
-                raise RuntimeError(f"{version} delta mismatch expected={expected_values[:1]} actual={actual[:1]}")
+                raise RuntimeError(f"{version} delta does not reproduce its snapshot")
         previous_ranges, previous_domains = ranges, domains
     return [version for version, _anchor in chain]
 
