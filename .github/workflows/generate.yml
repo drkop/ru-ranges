@@ -45,12 +45,14 @@ jobs:
           for name in ru_ranges.rsc ru_domains.rsc ru-only-site.dat ru_ranges_timeout.rsc delta.rsc manifest.tsv ranges.rsc domains.rsc site.dat ranges-timeout.rsc; do
             gh release download "${previous}" --repo "${GITHUB_REPOSITORY}" --pattern "${name}" --dir "releases/${previous}" --skip-existing || true
           done
-          legacy="${{ github.workspace }}/releases/${previous}"
+          legacy="releases/${previous}"
           test -f "${legacy}/ru_ranges.rsc" || mv "${legacy}/ranges.rsc" "${legacy}/ru_ranges.rsc"
           test -f "${legacy}/ru_domains.rsc" || mv "${legacy}/domains.rsc" "${legacy}/ru_domains.rsc"
           test -f "${legacy}/ru-only-site.dat" || mv "${legacy}/site.dat" "${legacy}/ru-only-site.dat"
           test -f "${legacy}/ru_ranges_timeout.rsc" || mv "${legacy}/ranges-timeout.rsc" "${legacy}/ru_ranges_timeout.rsc"
           test -f "${legacy}/manifest.tsv" || gh release download latest --repo "${GITHUB_REPOSITORY}" --pattern manifest.tsv --dir "${legacy}"
+          cp "${legacy}/manifest.tsv" releases/manifest.tsv
+          printf '%s\n' "${previous}" > releases/latest
           if [[ ! -s "releases/${previous}/ru_ranges.rsc" || ! -s "releases/${previous}/manifest.tsv" ]]; then
             echo "Downloaded previous release is incomplete" >&2
             exit 1
@@ -87,6 +89,10 @@ jobs:
             test -s "releases/${version}/delta.rsc"
           fi
           test "${after}" = "${version}"
+          if [[ -n "${before}" ]]; then
+            parent="$(awk -F '\t' -v version="${version}" '$1==version {print $2}' releases/manifest.tsv)"
+            test "${parent}" = "${before}"
+          fi
           echo "created=true" >> "$GITHUB_OUTPUT"
           echo "version=${version}" >> "$GITHUB_OUTPUT"
 
