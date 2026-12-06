@@ -42,9 +42,15 @@ jobs:
             exit 1
           fi
           mkdir -p "releases/${previous}"
-          for name in ru_ranges.rsc ru_domains.rsc ru-only-site.dat ru_ranges_timeout.rsc delta.rsc manifest.tsv; do
-            gh release download "${previous}" --repo "${GITHUB_REPOSITORY}" --pattern "${name}" --dir "releases/${previous}" --skip-existing
+          for name in ru_ranges.rsc ru_domains.rsc ru-only-site.dat ru_ranges_timeout.rsc delta.rsc manifest.tsv ranges.rsc domains.rsc site.dat ranges-timeout.rsc; do
+            gh release download "${previous}" --repo "${GITHUB_REPOSITORY}" --pattern "${name}" --dir "releases/${previous}" --skip-existing || true
           done
+          legacy="${{ github.workspace }}/releases/${previous}"
+          test -f "${legacy}/ru_ranges.rsc" || mv "${legacy}/ranges.rsc" "${legacy}/ru_ranges.rsc"
+          test -f "${legacy}/ru_domains.rsc" || mv "${legacy}/domains.rsc" "${legacy}/ru_domains.rsc"
+          test -f "${legacy}/ru-only-site.dat" || mv "${legacy}/site.dat" "${legacy}/ru-only-site.dat"
+          test -f "${legacy}/ru_ranges_timeout.rsc" || mv "${legacy}/ranges-timeout.rsc" "${legacy}/ru_ranges_timeout.rsc"
+          test -f "${legacy}/manifest.tsv" || gh release download latest --repo "${GITHUB_REPOSITORY}" --pattern manifest.tsv --dir "${legacy}"
           if [[ ! -s "releases/${previous}/ru_ranges.rsc" || ! -s "releases/${previous}/manifest.tsv" ]]; then
             echo "Downloaded previous release is incomplete" >&2
             exit 1
@@ -58,6 +64,9 @@ jobs:
           set -eu
           before="$(cat releases/latest 2>/dev/null || true)"
           version="$(date -u +%Y%m%d)"
+          if [[ "${before}" == "${version}" || -n "$(gh release view "${version}" --repo "${GITHUB_REPOSITORY}" --json tagName --jq .tagName 2>/dev/null || true)" ]]; then
+            version="${version}01"
+          fi
           python generate.py release "${version}"
           after="$(cat releases/latest 2>/dev/null || true)"
           if [[ "${after}" == "${before}" || ! -d "releases/${version}" ]]; then
@@ -114,7 +123,7 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git switch --orphan publish-downloads
           cp -a "${snapshot}/." .
-          git add latest manifest.tsv release.txt ru_ranges.rsc ru_domains.rsc ru-only-site.dat ru_ranges_timeout.rsc [0-9]*
+          git add latest "${version}" ru_ranges.rsc ru_domains.rsc ru-only-site.dat ru_ranges_timeout.rsc
           test -s "latest/ru_ranges.rsc"
           test -s "${version}/ru_ranges.rsc"
           if [[ -f "${version}/delta.rsc" ]]; then

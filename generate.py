@@ -28,7 +28,7 @@ MIN_DOMAINS = 100
 MAX_DOMAINS = 20000
 PLAIN, REGEX, ROOT, FULL = 0, 1, 2, 3
 DNS_COMMENT_PREFIX = "ru-only-"
-RELEASE_RE = re.compile(r"^[0-9]{8}$")
+RELEASE_RE = re.compile(r"^[0-9]{8}([0-9]{2})?$")
 FULL_NAMES = {
     "ranges": "ru_ranges.rsc",
     "domains": "ru_domains.rsc",
