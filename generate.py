@@ -740,7 +740,7 @@ def verify_releases(releases=RELEASES):
             actual = record_values(split_records(delta_path))
             expected_values = [action.replace("$value", value) for action, value in expected_delta]
             if actual != expected_values or not actual:
-                raise RuntimeError(f"{version} delta does not reproduce its snapshot")
+                raise RuntimeError(f"{version} delta mismatch expected={expected_values[:3]} actual={actual[:3]}")
         previous_ranges, previous_domains = ranges, domains
     return [version for version, _anchor in chain]
 
