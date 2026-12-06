@@ -560,6 +560,9 @@ def record_values(rows):
             continue
         if current is not None:
             current.append(row)
+            continue
+        if " address=" in f" {row}" or " name=" in f" {row}":
+            values.append(row)
     return values
 
 
