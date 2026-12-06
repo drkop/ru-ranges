@@ -339,6 +339,16 @@ def dns_comment(code):
     return DNS_COMMENT_PREFIX + code
 
 
+def choose_dns_category(options):
+    """Prefer any specific category over the generic CATEGORY-RU label."""
+    specific = [item for item in options if item[1] != "CATEGORY-RU"]
+    pool = specific or options
+    codes = sorted({code for _match, code in pool})
+    code = codes[0]
+    match = any(flag for flag, item_code in pool if item_code == code)
+    return match, code
+
+
 def write_site_outputs(collected):
     SITE_OUTPUT.write_bytes(encode_geosite(collected))
     decoded = decode_geosite(SITE_OUTPUT.read_bytes())
@@ -354,17 +364,22 @@ def write_site_outputs(collected):
         if code == "ru-only":
             continue
         for name in roots:
-            rows_by_name.setdefault(name, (True, code))
+            rows_by_name.setdefault(name, []).append((True, code))
         for name in exact:
-            rows_by_name.setdefault(name, (False, code))
-    rows = [(name, match, code) for name, (match, code) in sorted(rows_by_name.items())]
+            rows_by_name.setdefault(name, []).append((False, code))
+    rows = [
+        (name, *choose_dns_category(options))
+        for name, options in sorted(rows_by_name.items())
+    ]
     if not MIN_DOMAINS <= len(rows) <= MAX_DOMAINS:
         raise RuntimeError(f"domain count {len(rows)} is outside {MIN_DOMAINS}..{MAX_DOMAINS}")
-    DOMAINS_OUTPUT.write_text("".join(
-        "/ip dns static add name=%s type=FWD forward-to=Yandex "
-        "address-list=to_isp match-subdomain=%s comment=%s\n" % (name, "yes" if match else "no", dns_comment(code))
-        for name, match, code in rows
-    ), encoding="utf-8")
+    DOMAINS_OUTPUT.write_text(wrap_anchor(DOMAINS_OUTPUT.name, render_groups(
+        "/ip dns static",
+        [
+            (f"add name=$value type=FWD forward-to=Yandex address-list=to_isp match-subdomain={'yes' if match else 'no'} comment={dns_comment(code)}", name)
+            for name, match, code in rows
+        ],
+    )), encoding="utf-8")
     print(f"Generated {len(collected)} categories -> {SITE_OUTPUT}")
     print(f"Generated {len(rows)} domains -> {DOMAINS_OUTPUT}")
 
@@ -417,19 +432,18 @@ def generate_ripe(url, geofeeds, custom_prefixes):
         for prefix, comment in custom_prefixes
     )
     custom = sorted(set(supplemental), key=lambda item: item[0])
-    with open(OUTPUT, "w", encoding="utf-8") as output:
-        for prefix in prefixes:
-            output.write(f"/ip firewall address-list add list=RU address={prefix} comment=RIPE-RU\n")
-        for network, comment in custom:
-            output.write(f"/ip firewall address-list add list=RU address={network} comment={comment}\n")
-    with open(OUTPUT_TIMEOUT, "w", encoding="utf-8") as output:
-        for prefix in prefixes:
-            output.write(f"/ip firewall address-list add list=RU address={prefix} comment=RIPE-RU timeout=2592000\n")
-        for network, comment in custom:
-            output.write(
-                f"/ip firewall address-list add list=RU address={network} "
-                f"comment={comment} timeout=2592000\n"
-            )
+    entries = [("add address=$value list=RU comment=RIPE-RU", prefix) for prefix in prefixes]
+    entries.extend((f"add address=$value list=RU comment={comment}", str(network)) for network, comment in custom)
+    Path(OUTPUT).write_text(wrap_anchor(OUTPUT, render_groups("/ip firewall address-list", entries)), encoding="utf-8")
+    timeout_entries = [("add address=$value list=RU comment=RIPE-RU timeout=2592000", prefix) for prefix in prefixes]
+    timeout_entries.extend(
+        (f"add address=$value list=RU comment={comment} timeout=2592000", str(network))
+        for network, comment in custom
+    )
+    Path(OUTPUT_TIMEOUT).write_text(
+        wrap_anchor(OUTPUT_TIMEOUT, render_groups("/ip firewall address-list", timeout_entries)),
+        encoding="utf-8",
+    )
     print(f"Generated {len(prefixes)} prefixes -> {OUTPUT}, {OUTPUT_TIMEOUT}")
 
 
@@ -447,6 +461,13 @@ def split_records(path):
     if text and not text.endswith("\n"):
         raise RuntimeError(f"{path} has no trailing newline")
     rows = text.splitlines()
+    if rows and rows[0].startswith("# ru-ranges-begin "):
+        name = Path(path).name
+        begin = rows[0].split(" ")
+        end = rows[-1].split(" ")
+        if len(begin) != 4 or len(end) != 4 or begin[1:] != ["ru-ranges-begin", name, begin[3]] or end[1:] != ["ru-ranges-end", name, begin[3]] or int(begin[3]) != len(rows) - 2:
+            raise RuntimeError(f"{path} anchor does not cover the complete file")
+        rows = rows[1:-1]
     if any(not row or row != row.strip() for row in rows):
         raise RuntimeError(f"{path} contains a blank or padded record")
     return rows
@@ -492,6 +513,29 @@ def read_manifest(path):
     return chain
 
 
+def render_groups(path, entries):
+    """Write one RouterOS path and loop over values sharing the same action."""
+    grouped = {}
+    order = []
+    for action, value in entries:
+        if action not in grouped:
+            grouped[action] = []
+            order.append(action)
+        grouped[action].append(value)
+    lines = [path]
+    for action in order:
+        lines.append(":foreach value in={")
+        lines.extend(f"\"{value}\"" for value in grouped[action])
+        lines.append(f"}} do={{ {action} }}")
+    return "\n".join(lines) + "\n"
+
+
+def wrap_anchor(name, body):
+    """Put matching comments around a file so a partial download is detectable."""
+    count = len(body.splitlines())
+    return f"# ru-ranges-begin {name} {count}\n{body}# ru-ranges-end {name} {count}\n"
+
+
 def delta_commands(old_rows, new_rows, remove, add):
     old = set(old_rows)
     new = set(new_rows)
@@ -500,30 +544,63 @@ def delta_commands(old_rows, new_rows, remove, add):
     return [remove(row) for row in removed] + [add(row) for row in added], len(added), len(removed)
 
 
-def address_delta(old_rows, new_rows):
-    def remove(row):
-        fields = dict(part.split("=", 1) for part in row.split() if "=" in part)
-        return (
-            "/ip firewall address-list remove [find where list=RU "
-            f"address={fields['address']} comment={fields['comment']}]"
-        )
+def record_values(rows):
+    """Return values from one compact RouterOS group, ignoring the file wrapper."""
+    values = []
+    current = None
+    for row in rows:
+        if row.startswith(":foreach value in={"):
+            current = []
+            continue
+        if row.startswith("} do={") and current is not None:
+            action = row.removeprefix("} do={ ").removesuffix(" }")
+            marker = "address=$value" if "address=$value" in action else "name=$value"
+            values.extend(action.replace(marker, marker.replace("$value", value.strip(chr(34))), 1) for value in current)
+            current = None
+            continue
+        if current is not None:
+            current.append(row)
+    return values
 
-    return delta_commands(old_rows, new_rows, remove, lambda row: row)
+
+def address_delta(old_rows, new_rows):
+    def fields(row):
+        return dict(part.split("=", 1) for part in row.split() if "=" in part)
+
+    def remove(row):
+        item = fields(row)
+        return ("remove [find where list=RU address=$value comment=%s]" % item["comment"], item["address"])
+
+    def add(row):
+        item = fields(row)
+        return ("add address=$value list=RU comment=%s" % item["comment"], item["address"])
+
+    return delta_commands(record_values(old_rows), record_values(new_rows), remove, add)
 
 
 def domain_delta(old_rows, new_rows):
     def remove(row):
         fields = dict(part.split("=", 1) for part in row.split() if "=" in part)
-        return f"/ip dns static remove [find where name={fields['name']} comment={fields['comment']}]"
+        return ("remove [find where name=$value comment=%s]" % fields["comment"], fields["name"])
 
-    return delta_commands(old_rows, new_rows, remove, lambda row: row)
+    def add(row):
+        fields = dict(part.split("=", 1) for part in row.split() if "=" in part)
+        return ("add name=$value type=FWD forward-to=Yandex address-list=to_isp match-subdomain=no comment=%s" % fields["comment"], fields["name"])
+
+    return delta_commands(record_values(old_rows), record_values(new_rows), remove, add)
 
 
 def write_delta(path, old_ranges, new_ranges, old_domains, new_domains):
     addresses, added_ranges, removed_ranges = address_delta(old_ranges, new_ranges)
     domains, added_domains, removed_domains = domain_delta(old_domains, new_domains)
-    body = addresses + domains
-    path.write_text(("\n".join(body) + "\n") if body else "", encoding="utf-8")
+    address_entries = addresses
+    domain_entries = domains
+    body = ""
+    if address_entries:
+        body += render_groups("/ip firewall address-list", address_entries)
+    if domain_entries:
+        body += render_groups("/ip dns static", domain_entries)
+    path.write_text(wrap_anchor(path.name, body) if body else "", encoding="utf-8")
     return {
         "ranges_add": added_ranges,
         "ranges_remove": removed_ranges,
@@ -650,8 +727,9 @@ def verify_releases(releases=RELEASES):
             expected_delta.extend(domain_part)
             if not delta_path.is_file() or delta_path.stat().st_size <= 0:
                 raise RuntimeError(f"{version} delta must contain changes")
-            actual = split_records(delta_path)
-            if actual != expected_delta or not actual:
+            actual = record_values(split_records(delta_path))
+            expected_values = [action.replace("$value", value) for action, value in expected_delta]
+            if actual != expected_values or not actual:
                 raise RuntimeError(f"{version} delta does not reproduce its snapshot")
         previous_ranges, previous_domains = ranges, domains
     return [version for version, _anchor in chain]
