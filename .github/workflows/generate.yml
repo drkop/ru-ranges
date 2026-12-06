@@ -51,7 +51,7 @@ jobs:
           test -f "${legacy}/ru-only-site.dat" || mv "${legacy}/site.dat" "${legacy}/ru-only-site.dat"
           test -f "${legacy}/ru_ranges_timeout.rsc" || mv "${legacy}/ranges-timeout.rsc" "${legacy}/ru_ranges_timeout.rsc"
           if [[ ! -f releases/manifest.tsv ]]; then
-            gh release download latest --repo "${GITHUB_REPOSITORY}" --pattern manifest.tsv --dir releases
+            gh release download "${previous}" --repo "${GITHUB_REPOSITORY}" --pattern manifest.tsv --dir releases
           fi
           printf '%s\n' "${previous}" > releases/latest
           if [[ ! -s "releases/${previous}/ru_ranges.rsc" || ! -s "releases/${previous}/manifest.tsv" ]]; then
