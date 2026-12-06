@@ -28,11 +28,11 @@ jobs:
           set -eu
           rm -rf releases
           mkdir -p releases
-          if ! gh release view latest --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+          previous="$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq .tag_name 2>/dev/null || true)"
+          if [[ -z "${previous}" ]]; then
             echo "No previous release"
             exit 0
           fi
-          previous="$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq .tag_name)"
           if [[ "${previous}" == "latest" ]]; then
             echo "Existing movable latest is not a dated baseline"
             exit 0
