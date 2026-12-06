@@ -126,8 +126,7 @@ jobs:
           git -C "${raw}" add .
           git -C "${raw}" commit -qm "Publish RU release ${version}"
           sha="$(git -C "${raw}" rev-parse HEAD)"
-          git -C "${raw}" config http.https://github.com/.extraheader "AUTHORIZATION: bearer ${GH_TOKEN}"
-          git -C "${raw}" remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git -C "${raw}" remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
           git -C "${raw}" push --force origin \
             "${sha}:refs/heads/latest" "${sha}:refs/tags/${version}"
           if [[ "${{ steps.release.outputs.created }}" == "true" ]]; then
