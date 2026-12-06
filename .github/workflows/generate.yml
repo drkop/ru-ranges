@@ -37,7 +37,7 @@ jobs:
             echo "Existing movable latest is not a dated baseline"
             exit 0
           fi
-          if [[ ! "${previous}" =~ ^[0-9]{8}$ ]]; then
+          if [[ ! "${previous}" =~ ^[0-9]{8}([0-9]{2})?$ ]]; then
             echo "latest does not point to a dated release" >&2
             exit 1
           fi
@@ -98,48 +98,44 @@ jobs:
           echo "created=true" >> "$GITHUB_OUTPUT"
           echo "version=${version}" >> "$GITHUB_OUTPUT"
 
-      - name: Publish dated release
-        if: steps.release.outputs.created == 'true'
+      - name: Publish release refs
+        if: steps.release.conclusion == 'success'
         run: |
           set -eu
-          version="${{ steps.release.outputs.version }}"
-          files=("releases/${version}/ru_ranges.rsc" "releases/${version}/ru_domains.rsc" "releases/${version}/ru-only-site.dat" "releases/${version}/ru_ranges_timeout.rsc" "releases/manifest.tsv")
-          if [[ -s "releases/${version}/delta.rsc" ]]; then
-            files+=("releases/${version}/delta.rsc")
+          if [[ "${{ steps.release.outputs.created }}" == "true" ]]; then
+            version="${{ steps.release.outputs.version }}"
+          else
+            version="$(cat releases/latest)"
+            git ls-remote --heads origin latest | grep -q refs/heads/latest && exit 0
           fi
-          gh release create "${version}" --repo "${GITHUB_REPOSITORY}" --title "${version}" --notes "Full snapshot ${version}" "${files[@]}"
-          pointed="$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq .tag_name)"
-          test "${pointed}" = "${version}"
-
-      - name: Publish raw downloads
-        if: steps.release.outputs.created == 'true'
-        run: |
-          set -eu
-          version="${{ steps.release.outputs.version }}"
-          snapshot="${RUNNER_TEMP}/ru-downloads"
-          rm -rf "${snapshot}" downloads-work
-          mkdir -p "${snapshot}/latest" "${snapshot}/${version}" downloads-work
+          snapshot="${RUNNER_TEMP}/ru-raw"
+          raw="${RUNNER_TEMP}/ru-raw-git"
+          rm -rf "${snapshot}" "${raw}"
+          mkdir -p "${snapshot}"
           cp "releases/${version}/ru_ranges.rsc" "releases/${version}/ru_domains.rsc" \
              "releases/${version}/ru-only-site.dat" "releases/${version}/ru_ranges_timeout.rsc" \
-             "${snapshot}/latest/"
-          cp releases/manifest.tsv "${snapshot}/latest/manifest.tsv"
-          printf '%s\n' "${version}" > "${snapshot}/latest/release.txt"
-          cp -a "releases/${version}/." "${snapshot}/${version}/"
-          cp releases/manifest.tsv "${snapshot}/${version}/manifest.tsv"
-          if git fetch origin downloads && git rev-parse --verify --quiet origin/downloads >/dev/null; then
-            git --work-tree=downloads-work checkout origin/downloads -- .
-            cp -a downloads-work/. "${snapshot}/" || true
+             releases/manifest.tsv "${snapshot}/"
+          printf '%s\n' "${version}" > "${snapshot}/release.txt"
+          if [[ -s "releases/${version}/delta.rsc" ]]; then
+            cp "releases/${version}/delta.rsc" "${snapshot}/delta.rsc"
           fi
-          rm -rf "${snapshot}/.git"
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git switch --orphan publish-downloads
-          cp -a "${snapshot}/." .
-          git add latest "${version}" ru_ranges.rsc ru_domains.rsc ru-only-site.dat ru_ranges_timeout.rsc
-          test -s "latest/ru_ranges.rsc"
-          test -s "${version}/ru_ranges.rsc"
-          if [[ -f "${version}/delta.rsc" ]]; then
-            test -s "${version}/delta.rsc"
+          git init -q "${raw}"
+          git -C "${raw}" config user.name "github-actions[bot]"
+          git -C "${raw}" config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          cp -a "${snapshot}/." "${raw}/"
+          git -C "${raw}" add .
+          git -C "${raw}" commit -qm "Publish RU release ${version}"
+          sha="$(git -C "${raw}" rev-parse HEAD)"
+          auth=( -c "http.extraheader=AUTHORIZATION: bearer ${GH_TOKEN}" )
+          git -C "${raw}" "${auth[@]}" push --force \
+            "https://github.com/${GITHUB_REPOSITORY}.git" \
+            "${sha}:refs/heads/latest" "${sha}:refs/tags/${version}"
+          if [[ "${{ steps.release.outputs.created }}" == "true" ]]; then
+            files=("releases/${version}/ru_ranges.rsc" "releases/${version}/ru_domains.rsc" "releases/${version}/ru-only-site.dat" "releases/${version}/ru_ranges_timeout.rsc" "releases/manifest.tsv")
+            if [[ -s "releases/${version}/delta.rsc" ]]; then
+              files+=("releases/${version}/delta.rsc")
+            fi
+            gh release create "${version}" --repo "${GITHUB_REPOSITORY}" --target "${sha}" --title "${version}" --notes "Full snapshot ${version}" "${files[@]}"
           fi
-          git commit -m "Publish RU release ${version}"
-          git push --force origin HEAD:downloads
+          git push "https://github.com/${GITHUB_REPOSITORY}.git" --delete downloads >/dev/null 2>&1 || true
+          test "$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq .tag_name)" = "$(cat releases/latest)"
