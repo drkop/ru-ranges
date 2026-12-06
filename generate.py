@@ -555,7 +555,11 @@ def record_values(rows):
         if row.startswith("} do={") and current is not None:
             action = row.removeprefix("} do={ ").removesuffix(" }")
             marker = "address=$value" if "address=$value" in action else "name=$value"
-            values.extend(action.replace(marker, marker.replace("$value", value.strip(chr(34))), 1) for value in current)
+            field = "address" if marker.startswith("address") else "name"
+            values.extend(
+                action.replace(marker, f"{field}={value.strip(chr(34))}", 1)
+                for value in current
+            )
             current = None
             continue
         if current is not None:
@@ -740,7 +744,7 @@ def verify_releases(releases=RELEASES):
             actual = record_values(split_records(delta_path))
             expected_values = [action.replace("$value", value) for action, value in expected_delta]
             if actual != expected_values or not actual:
-                raise RuntimeError(f"{version} delta mismatch expected={expected_values[:3]} actual={actual[:3]}")
+                raise RuntimeError(f"{version} delta does not reproduce its snapshot")
         previous_ranges, previous_domains = ranges, domains
     return [version for version, _anchor in chain]
 
