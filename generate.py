@@ -563,7 +563,14 @@ def record_values(rows):
             continue
         if " address=" in f" {row}" or " name=" in f" {row}":
             values.append(row)
-    return values
+    return [normalize_record(value) for value in values]
+
+
+def normalize_record(row):
+    """Compare records by their fields, ignoring command order and the path prefix."""
+    fields = row.replace("/ip firewall address-list ", "").replace("/ip dns static ", "")
+    parts = fields.split()
+    return " ".join(sorted(part for part in parts if "=" in part))
 
 
 def address_delta(old_rows, new_rows):
