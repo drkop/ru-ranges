@@ -1,5 +1,6 @@
 # Настраиваемые блоки:
-# ripe URL       — источник IPv4-префиксов RIPE для ru_ranges.rsc.
+# comment-prefix ПРЕФИКС — общий префикс комментариев всех списков MikroTik.
+# ripe URL       — источник IPv4-префиксов RIPE. Страна берётся из resource=.
 # geosite ИМЯ URL — источник geosite.dat. Все перечисленные источники
 #                 читаются по одному списку категорий ниже.
 # КАТЕГОРИЯ      — одна категория на строке. Она попадает в ru-only-site.dat,
@@ -11,12 +12,13 @@
 # suffix ЗОНА    — составная публичная зона. Домен сокращается до неё и одной
 #                 метки слева, чтобы match-subdomain покрыл поддомены.
 # keep-full МЕТКА — не сокращать домены, содержащие эту инфраструктурную метку.
-# geofeed ИМЯ URL — официальный CSV RFC 8805. Берутся только публичные IPv4
-#                 со страной RU, которых нет в ответе RIPE.
+# geofeed ИМЯ СТРАНА URL — официальный CSV RFC 8805. Берутся только публичные
+#                 IPv4 указанной страны, которых нет в ответе RIPE.
 # prefix ПРЕФИКС КОММЕНТАРИЙ — ручное исключение, если официального списка нет.
 
+comment-prefix ru-only-
 ripe https://stat.ripe.net/data/country-resource-list/data.json?resource=RU&v4_format=prefix
-geofeed huawei-cloud https://res-static.hc-cdn.cn/cloudbu-site/china/zh-cn/IP-location/google-geo-feed.csv
+geofeed huawei-cloud RU https://res-static.hc-cdn.cn/cloudbu-site/china/zh-cn/IP-location/google-geo-feed.csv
 geosite loyalsoldier https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geosite.dat
 geosite runetfreedom https://github.com/runetfreedom/russia-v2ray-rules-dat/releases/latest/download/geosite.dat
 domain meshok.net
@@ -25,9 +27,13 @@ full www.google.com
 
 
 # Категории для ru-only-site.dat и ru_domains.rsc.
-# Один код на строку. Один и тот же список читается в Loyalsoldier и RunetFreedom.
-# Комментарий DNS равен этому коду.
+# priority задаёт приоритет следующих категорий: меньший номер побеждает.
+# 1 — WHITELIST, 2 — конкретные категории, 3 — общий CATEGORY-RU.
 
+priority 1
+WHITELIST
+
+priority 2
 2GIS
 AUTORU
 BEGET
@@ -41,7 +47,6 @@ CATEGORY-GOV-RU
 CATEGORY-MEDIA-RU
 CATEGORY-MEDICINE-RU
 CATEGORY-RETAIL-RU
-CATEGORY-RU
 CATEGORY-TECH-MEDIA-RU
 CATEGORY-TRAVEL-RU
 CDEK
@@ -85,6 +90,9 @@ VK
 WHOOSH
 WILDBERRIES
 YANDEX
+
+priority 3
+CATEGORY-RU
 
 # Составные публичные зоны. Домен сокращается до зоны и одной метки слева.
 # Для инфраструктурных зон ниже сохраняется исходное полное имя.

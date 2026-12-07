@@ -27,7 +27,6 @@ RETRY_DELAY = 10
 MIN_DOMAINS = 100
 MAX_DOMAINS = 20000
 PLAIN, REGEX, ROOT, FULL = 0, 1, 2, 3
-DNS_COMMENT_PREFIX = "ru-only-"
 RELEASE_RE = re.compile(r"^[0-9]{8}([0-9]{2})?$")
 FULL_NAMES = {
     "ranges": "ru_ranges.rsc",
@@ -123,12 +122,23 @@ def fetch_bytes(url):
     raise RuntimeError(f"failed to fetch {url}")
 
 
+def ripe_source(url, path, line_number):
+    """Read the country code from the RIPE resource parameter."""
+    match = re.search(r"[?&]resource=([A-Za-z]{2})(?:&|$)", url)
+    if match is None:
+        raise ValueError(f"{path}:{line_number}: ripe URL has no resource country")
+    return match.group(1).upper(), url
+
+
 def load_settings(path):
-    ripe_url = ""
+    comment_prefix = ""
+    ripe_sources = []
     geofeeds = []
     custom_prefixes = []
     geosites = []
     categories = []
+    priorities = {}
+    current_priority = 2
     custom_domains = []
     custom_exact = []
     suffixes = set()
@@ -140,10 +150,15 @@ def load_settings(path):
         parts = line.split()
         if len(parts) == 1:
             categories.append(parts[0])
+            priorities[parts[0]] = current_priority
+        elif len(parts) == 2 and parts[0] == "priority" and parts[1].isdigit():
+            current_priority = int(parts[1])
+        elif len(parts) == 2 and parts[0] == "comment-prefix":
+            comment_prefix = parts[1]
         elif len(parts) == 2 and parts[0] == "ripe" and parts[1].startswith("https://"):
-            ripe_url = parts[1]
-        elif len(parts) == 3 and parts[0] == "geofeed" and parts[2].startswith("https://"):
-            geofeeds.append((parts[1], parts[2]))
+            ripe_sources.append(ripe_source(parts[1], path, line_number))
+        elif len(parts) == 4 and parts[0] == "geofeed" and parts[3].startswith("https://"):
+            geofeeds.append((parts[1], parts[2].upper(), parts[3]))
         elif len(parts) == 3 and parts[0] == "prefix":
             prefix = validate_prefix(parts[1])
             if prefix is None or any(character in parts[2] for character in " \\\r\n\t\""):
@@ -162,13 +177,15 @@ def load_settings(path):
             keep_full.add(parts[1].lower())
         else:
             raise ValueError(f"{path}:{line_number}: unsupported setting")
-    if not ripe_url:
+    if not comment_prefix:
+        raise ValueError(f"{path} does not contain a comment prefix")
+    if not ripe_sources:
         raise ValueError(f"{path} does not contain a ripe URL")
     if not geosites:
         raise ValueError(f"{path} does not contain geosite sources")
     if not categories:
         raise ValueError(f"{path} does not contain categories")
-    return ripe_url, geofeeds, custom_prefixes, geosites, categories, custom_domains, custom_exact, suffixes, keep_full
+    return comment_prefix, ripe_sources, geofeeds, custom_prefixes, geosites, categories, priorities, custom_domains, custom_exact, suffixes, keep_full
 
 
 def protobuf_fields(data):
@@ -278,31 +295,33 @@ def valid_domain(value):
 
 
 def build_site(geosites, categories, custom_domains, custom_exact, suffixes, keep_full):
-    collected = {}
+    """Read every geosite completely before reducing or prioritizing names."""
+    raw = {}
     for source, url in geosites:
         decoded = decode_geosite(fetch_bytes(url), categories)
         available = {code.upper(): code for code in decoded}
         for requested in categories:
             actual = available.get(requested.upper())
             if actual is None:
-                print(f"Category not found: {source} {requested}", file=sys.stderr)
                 continue
-            roots, exact = collected.setdefault(actual, (set(), set()))
-            raw_roots = set()
-            raw_exact = set()
+            roots, exact = raw.setdefault(actual, (set(), set()))
+            root_count = exact_count = 0
             for kind, value in decoded[actual]:
+                name = valid_domain(value)
+                if not name:
+                    continue
                 if kind == ROOT:
-                    name = valid_domain(value)
-                    if name:
-                        raw_roots.add(name)
+                    roots.add(name)
+                    root_count += 1
                 elif kind == FULL:
-                    name = valid_domain(value)
-                    if name:
-                        raw_exact.add(name)
-            reduced = {registered_domain(name, suffixes, keep_full) for name in raw_roots}
-            roots.update(reduced)
-            exact.update(name for name in raw_exact if not covered_by_root(name, reduced))
-            print(f"{source} {actual}: {len(raw_roots)} root, {len(raw_exact)} full")
+                    exact.add(name)
+                    exact_count += 1
+            print(f"{source} {actual}: {root_count} root, {exact_count} full")
+    collected = {}
+    for code, (raw_roots, raw_exact) in raw.items():
+        roots = {registered_domain(name, suffixes, keep_full) for name in raw_roots}
+        exact = {name for name in raw_exact if not covered_by_root(name, roots)}
+        collected[code] = (roots, exact)
     for domain in custom_domains:
         roots, exact = collected.setdefault("CUSTOM", (set(), set()))
         roots.add(registered_domain(domain, suffixes, keep_full))
@@ -328,28 +347,58 @@ def build_site(geosites, categories, custom_domains, custom_exact, suffixes, kee
     return collected
 
 
+def domain_labels(name):
+    """Split one domain on dots and reject an empty label."""
+    labels = tuple(part for part in name.split(".") if part)
+    if ".".join(labels) != name:
+        raise ValueError(f"domain has an empty label: {name}")
+    return labels
+
+
 def covered_by_root(name, roots):
-    return any(name == root or name.endswith("." + root) for root in roots)
+    """Match only complete labels after a dot, never text inside a label."""
+    name_labels = domain_labels(name)
+    return any(
+        name_labels[-len(domain_labels(root)):] == domain_labels(root)
+        and len(name_labels) > len(domain_labels(root))
+        for root in roots
+    )
 
 
-def dns_comment(code):
-    """Return the managed DNS comment for one source category."""
-    if not 1 <= len(code) <= 56 or any(c not in "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-" for c in code):
-        raise RuntimeError(f"unsafe DNS category comment: {code}")
-    return DNS_COMMENT_PREFIX + code
+def managed_comment(prefix, value):
+    """Return one MikroTik comment using the configured prefix."""
+    comment = f"{prefix}{value}"
+    if not 1 <= len(comment) <= 64 or any(c not in "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-" for c in comment):
+        raise RuntimeError(f"unsafe MikroTik comment: {comment}")
+    return comment
 
 
-def choose_dns_category(options):
-    """Prefer any specific category over the generic CATEGORY-RU label."""
-    specific = [item for item in options if item[1] != "CATEGORY-RU"]
-    pool = specific or options
+def category_claims(name, collected):
+    """Return every merged category that lists or covers one domain."""
+    claims = []
+    for code, (roots, exact) in collected.items():
+        if code == "ru-only":
+            continue
+        if name in roots:
+            claims.append((True, code))
+        elif name in exact:
+            claims.append((False, code))
+        elif covered_by_root(name, roots):
+            claims.append((True, code))
+    return claims
+
+
+def choose_dns_category(options, priorities):
+    """Choose the lowest configured priority, then the first category name."""
+    best = min(priorities.get(code, 2) for _match, code in options)
+    pool = [item for item in options if priorities.get(item[1], 2) == best]
     codes = sorted({code for _match, code in pool})
     code = codes[0]
     match = any(flag for flag, item_code in pool if item_code == code)
     return match, code
 
 
-def write_site_outputs(collected):
+def write_site_outputs(collected, comment_prefix, priorities):
     SITE_OUTPUT.write_bytes(encode_geosite(collected))
     decoded = decode_geosite(SITE_OUTPUT.read_bytes())
     if set(decoded) != set(collected):
@@ -363,12 +412,10 @@ def write_site_outputs(collected):
             raise RuntimeError(f"custom geosite roundtrip mismatch in {code}")
         if code == "ru-only":
             continue
-        for name in roots:
-            rows_by_name.setdefault(name, []).append((True, code))
-        for name in exact:
-            rows_by_name.setdefault(name, []).append((False, code))
+        for name in roots | exact:
+            rows_by_name.setdefault(name, category_claims(name, collected))
     rows = [
-        (name, *choose_dns_category(options))
+        (name, *choose_dns_category(options, priorities))
         for name, options in sorted(rows_by_name.items())
     ]
     if not MIN_DOMAINS <= len(rows) <= MAX_DOMAINS:
@@ -376,7 +423,7 @@ def write_site_outputs(collected):
     DOMAINS_OUTPUT.write_text(wrap_anchor(DOMAINS_OUTPUT.name, render_groups(
         "/ip dns static",
         [
-            (f"add name=$value type=FWD forward-to=Yandex address-list=to_isp match-subdomain={'yes' if match else 'no'} comment={dns_comment(code)}", name)
+            (f"add name=$value type=FWD forward-to=Yandex address-list=to_isp match-subdomain={'yes' if match else 'no'} comment={managed_comment(comment_prefix, code)}", name)
             for name, match, code in rows
         ],
     )), encoding="utf-8")
@@ -384,8 +431,8 @@ def write_site_outputs(collected):
     print(f"Generated {len(rows)} domains -> {DOMAINS_OUTPUT}")
 
 
-def fetch_geofeed(name, url, ripe_networks):
-    """Return public RU IPv4 prefixes from an RFC 8805 CSV absent from RIPE."""
+def fetch_geofeed(name, country, url, ripe_networks):
+    """Return public IPv4 prefixes for the configured country absent from RIPE."""
     by_first = {}
     for network in set(ripe_networks):
         by_first.setdefault(int(network.network_address) >> 24, []).append(network)
@@ -397,7 +444,7 @@ def fetch_geofeed(name, url, ripe_networks):
         if not line:
             continue
         fields = [field.strip() for field in line.split(",")]
-        if len(fields) < 2 or fields[1].upper() != "RU" or ":" in fields[0]:
+        if len(fields) < 2 or fields[1].upper() != country or ":" in fields[0]:
             continue
         prefix = validate_prefix(fields[0])
         if prefix is None:
@@ -413,35 +460,37 @@ def fetch_geofeed(name, url, ripe_networks):
         if not covered:
             prefixes.append(prefix)
     if not prefixes:
-        raise RuntimeError(f"geofeed {name} contains no RU IPv4 prefixes")
+        raise RuntimeError(f"geofeed {name} contains no {country} IPv4 prefixes")
     return prefixes
 
 
-def generate_ripe(url, geofeeds, custom_prefixes):
+def generate_ripe(comment_prefix, ripe_sources, geofeeds, custom_prefixes):
+    country, url = ripe_sources[0]
     prefixes = fetch_prefixes(url)
     ripe_networks = [ipaddress.IPv4Network(prefix) for prefix in prefixes]
     prefixes.sort(key=lambda prefix: ipaddress.IPv4Network(prefix))
     supplemental = []
-    for name, feed_url in geofeeds:
+    for name, feed_country, feed_url in geofeeds:
         supplemental.extend(
-            (ipaddress.IPv4Network(prefix), f"GEOFEED-{name.upper()}")
-            for prefix in fetch_geofeed(name, feed_url, ripe_networks)
+            (ipaddress.IPv4Network(prefix), f"GEOFEED-{name.upper()}-{feed_country}")
+            for prefix in fetch_geofeed(name, feed_country, feed_url, ripe_networks)
         )
     supplemental.extend(
         (ipaddress.IPv4Network(prefix), comment)
         for prefix, comment in custom_prefixes
     )
     custom = sorted(set(supplemental), key=lambda item: item[0])
-    entries = [("add address=$value list=RU comment=RIPE-RU", prefix) for prefix in prefixes]
-    entries.extend((f"add address=$value list=RU comment={comment}", str(network)) for network, comment in custom)
-    Path(OUTPUT).write_text(wrap_anchor(OUTPUT, render_groups("/ip firewall address-list", entries)), encoding="utf-8")
-    timeout_entries = [("add address=$value list=RU comment=RIPE-RU timeout=2592000", prefix) for prefix in prefixes]
+    ripe_comment = managed_comment(comment_prefix, f"RIPE-{country}")
+    entries = [(f"add address=$value list={country} comment={ripe_comment}", prefix) for prefix in prefixes]
+    entries.extend((f"add address=$value list={country} comment={managed_comment(comment_prefix, comment)}", str(network)) for network, comment in custom)
+    Path(OUTPUT).write_text(wrap_anchor(Path(OUTPUT).name, render_groups("/ip firewall address-list", entries)), encoding="utf-8")
+    timeout_entries = [(f"add address=$value list={country} comment={ripe_comment} timeout=2592000", prefix) for prefix in prefixes]
     timeout_entries.extend(
-        (f"add address=$value list=RU comment={comment} timeout=2592000", str(network))
+        (f"add address=$value list={country} comment={managed_comment(comment_prefix, comment)} timeout=2592000", str(network))
         for network, comment in custom
     )
     Path(OUTPUT_TIMEOUT).write_text(
-        wrap_anchor(OUTPUT_TIMEOUT, render_groups("/ip firewall address-list", timeout_entries)),
+        wrap_anchor(Path(OUTPUT_TIMEOUT).name, render_groups("/ip firewall address-list", timeout_entries)),
         encoding="utf-8",
     )
     print(f"Generated {len(prefixes)} prefixes -> {OUTPUT}, {OUTPUT_TIMEOUT}")
@@ -456,11 +505,13 @@ def release_version(value=None):
     return value
 
 
-def split_records(path):
+def split_records(path, keep_anchor=False):
     text = Path(path).read_text(encoding="utf-8")
     if text and not text.endswith("\n"):
         raise RuntimeError(f"{path} has no trailing newline")
     rows = text.splitlines()
+    if keep_anchor:
+        return rows
     if rows and rows[0].startswith("# ru-ranges-begin "):
         name = Path(path).name
         begin = rows[0].split(" ")
@@ -474,8 +525,8 @@ def split_records(path):
 
 
 def snapshot_anchor(ranges_path, domains_path):
-    ranges = split_records(ranges_path)
-    domains = split_records(domains_path)
+    ranges = split_records(ranges_path, keep_anchor=True)
+    domains = split_records(domains_path, keep_anchor=True)
     if not ranges or not domains:
         raise RuntimeError("empty snapshot")
     digest = hashlib.sha256()
@@ -622,10 +673,10 @@ def write_delta(path, old_ranges, new_ranges, old_domains, new_domains):
     }
 
 
-def load_release(path):
+def load_release(path, keep_anchor=False):
     directory = Path(path)
-    ranges = split_records(directory / FULL_NAMES["ranges"])
-    domains = split_records(directory / FULL_NAMES["domains"])
+    ranges = split_records(directory / FULL_NAMES["ranges"], keep_anchor)
+    domains = split_records(directory / FULL_NAMES["domains"], keep_anchor)
     anchor = snapshot_anchor(directory / FULL_NAMES["ranges"], directory / FULL_NAMES["domains"])
     return ranges, domains, anchor
 
@@ -639,8 +690,8 @@ def source_snapshot(source):
         "site": source / SITE_OUTPUT,
         "timeout": source / OUTPUT_TIMEOUT,
     }
-    ranges = split_records(generated["ranges"])
-    domains = split_records(generated["domains"])
+    ranges = split_records(generated["ranges"], keep_anchor=True)
+    domains = split_records(generated["domains"], keep_anchor=True)
     site = generated["site"].read_bytes()
     timeout = generated["timeout"].read_bytes()
     if not site or not timeout:
@@ -761,15 +812,15 @@ def main():
         if created is None:
             raise SystemExit(0)
         return
-    ripe_url, geofeeds, custom_prefixes, geosites, categories, custom_domains, custom_exact, suffixes, keep_full = load_settings(SETTINGS)
+    comment_prefix, ripe_sources, geofeeds, custom_prefixes, geosites, categories, priorities, custom_domains, custom_exact, suffixes, keep_full = load_settings(SETTINGS)
     if mode in {"all", "ripe"}:
-        generate_ripe(ripe_url, geofeeds, custom_prefixes)
+        generate_ripe(comment_prefix, ripe_sources, geofeeds, custom_prefixes)
     if mode in {"all", "site"}:
-        write_site_outputs(build_site(geosites, categories, custom_domains, custom_exact, suffixes, keep_full))
+        write_site_outputs(build_site(geosites, categories, custom_domains, custom_exact, suffixes, keep_full), comment_prefix, priorities)
 
 
 def registered_domain(name, suffixes, keep_full):
-    labels = tuple(name.split("."))
+    labels = domain_labels(name)
     matched = ()
     for size in range(2, len(labels)):
         tail = labels[-size:]
