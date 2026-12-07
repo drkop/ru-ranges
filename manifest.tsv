@@ -1,0 +1,2 @@
+version	parent	ranges	domains	sha256
+20261207	-	11537	2274	ef26160197eabba12d52808f023f771a7b353c68bfd3cee077024e4f5eb2c16a	/ip firewall address-list	} do={ add address=$value list=RU comment=GEOFEED-HUAWEI-CLOUD }	/ip dns static
