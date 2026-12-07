@@ -54,6 +54,12 @@ jobs:
             gh release download "${previous}" --repo "${GITHUB_REPOSITORY}" --pattern manifest.tsv --dir releases
           fi
           printf '%s\n' "${previous}" > releases/latest
+          if ! grep -q '^# ru-ranges-begin ' "releases/${previous}/ru_ranges.rsc"; then
+            rm -f releases/manifest.tsv releases/latest
+            rm -rf "releases/${previous}"
+            echo "Previous release uses the old line format; publishing a new baseline"
+            exit 0
+          fi
           if [[ ! -s "releases/${previous}/ru_ranges.rsc" || ! -s "releases/${previous}/manifest.tsv" ]]; then
             echo "Downloaded previous release is incomplete" >&2
             exit 1
